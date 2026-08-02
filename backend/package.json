@@ -1,0 +1,30 @@
+{
+  "name": "campuswatch-backend",
+  "version": "1.0.0",
+  "description": "CampusWatch - remote network monitoring system backend (Delta State Polytechnic, Otefe-Oghara)",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test:check": "node scripts/manualCheck.js",
+    "seed:admin": "node scripts/createAdmin.js"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "axios": "^1.19.0",
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "csv-parse": "^7.0.1",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.6.1",
+    "jsonwebtoken": "^9.0.3",
+    "mongodb": "^7.5.0",
+    "multer": "^2.2.0",
+    "node-cron": "^4.6.0",
+    "ping": "^0.4.4",
+    "socket.io": "^4.8.3"
+  }
+}

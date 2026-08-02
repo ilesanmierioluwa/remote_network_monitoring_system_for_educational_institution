@@ -1,0 +1,593 @@
+========================================================================
+DESIGN AND IMPLEMENTATION OF A REMOTE NETWORK MONITORING SYSTEM FOR
+EDUCATIONAL INSTITUTION
+(A Case Study of Delta State Polytechnic, Otefe-Oghara)
+MASTER CODEX / OPENCODE IMPLEMENTATION PROMPT (React + Node.js +
+MongoDB)
+========================================================================
+
+NOTE ON STACK CHANGE
+----------------------
+The abstract specifies Python (Flask), SQLite, and standard web
+technologies. This prompt uses React, Node.js, and MongoDB instead,
+per your instruction. None of the actual network-monitoring logic
+(pinging devices, tracking status, alerting) is language- or
+database-specific, so this transfers over cleanly.
+
+DEPLOYMENT ARCHITECTURE — READ THIS FIRST (important, campus-specific)
+----------------------------------------------------------------------------
+The devices being monitored (routers, switches, access points) sit on
+Delta State Polytechnic's internal campus network, almost certainly
+using PRIVATE IP addresses (e.g. 192.168.x.x/10.x.x.x) not reachable
+from the public internet. This has a real, direct architectural
+consequence:
+
+  THE MONITORING SYSTEM MUST RUN ON A MACHINE PHYSICALLY/NETWORK-
+  CONNECTED TO THE CAMPUS LAN — a server or PC in the ICT
+  Directorate's server room, on the same network (or with routed
+  access to every subnet containing a monitored device). It CANNOT run
+  purely on a public cloud host like Render, because Render has no
+  network path to your campus's private IP space.
+
+Two legitimate deployment options, pick one and document your choice:
+  a. FULLY ON-PREMISE (RECOMMENDED, matches the abstract most
+     literally): the entire application (Node.js backend + MongoDB +
+     the React dashboard, served locally) runs on a server/PC within
+     the ICT Directorate, accessible to admin staff via the campus
+     network or VPN. "Remote" in your title/abstract means "the admin
+     doesn't have to physically walk to each device" — not
+     "accessible from anywhere on the public internet." This is both
+     the simplest architecture and arguably the more security-
+     appropriate one (you generally don't want your internal network
+     topology and device IP inventory sitting on a third-party public
+     cloud service unless you have a specific reason to)
+  b. HYBRID (if you specifically want off-campus remote access too):
+     a lightweight PING AGENT runs on-campus (does the actual
+     ICMP/TCP checks against internal devices) and forwards results
+     over an authenticated HTTPS connection to a cloud-hosted backend
+     + dashboard (Render/MongoDB Atlas) that the admin can reach from
+     anywhere. This is the same "local agent + cloud dashboard" split
+     used in network-monitoring projects where the thing being watched
+     isn't reachable from the cloud
+Document whichever you choose explicitly in Chapter 3 — this is a
+real, defensible architectural decision, not an afterthought.
+
+BECAUSE THIS RUNS ON-PREMISE, REAL ICMP PING IS ACTUALLY AVAILABLE
+------------------------------------------------------------------------
+Unlike a shared public cloud container (which typically blocks raw
+ICMP sockets), a server/PC you administer directly on your own campus
+network CAN run genuine ICMP ping — Node's `ping` package (which shells
+out to your OS's native `ping` command) works fine here with normal
+admin privileges. Use REAL ping, not a TCP-connect substitute, and say
+so explicitly in your report — this is one respect in which this
+project's on-premise nature gives you a cleaner, more literal
+implementation than a cloud-hosted equivalent would.
+
+HOW TO USE THIS FILE
+---------------------
+Paste the "MASTER PROMPT" section into Codex/OpenCode (or Claude Code)
+as your first instruction, then build in the phases under "BUILD
+ORDER" — one phase at a time, testing before moving on. Get the ping
+engine working standalone against real devices on a real network
+(even just your home router/a lab setup if you can't test against the
+actual campus network yet) BEFORE building alerting/dashboard on top
+of it.
+
+========================================================================
+MASTER PROMPT (paste this in)
+========================================================================
+
+You are building "CampusWatch" — a remote network monitoring system
+for Delta State Polytechnic, Otefe-Oghara, using React, Node.js, and
+MongoDB throughout. It periodically checks the reachability, response
+time, and uptime of registered network devices (routers, switches,
+access points) spread across the campus's departments, faculties, and
+administrative blocks, raises alerts when a device's status changes,
+correlates related outages (e.g. many devices behind one failed
+switch) into a single incident rather than a flood of separate alerts,
+and presents everything through a secure, centralized web dashboard.
+Follow the DEPLOYMENT ARCHITECTURE note above without exception. Build
+incrementally: the check engine first (proven against real devices on
+a real network), then status/alerting logic, then the dashboard.
+Confirm each phase works before moving to the next.
+
+PROJECT GOAL
+-------------
+Replace the ICT Directorate's largely manual network fault detection
+(physically checking devices scattered across many buildings) with
+continuous automated monitoring that gives real-time visibility into
+device health from a single dashboard, detects outages promptly, and
+reduces the time taken to detect and respond to device failures.
+
+TECH STACK (use exactly this)
+-------------------------------
+Backend:
+  - Node.js + Express
+  - MongoDB (Atlas if hybrid/cloud-hosted per option b above, or a
+    locally-installed MongoDB instance if fully on-premise per option
+    a — document which)
+  - `ping` npm package for real ICMP ping checks
+  - `node:net` for a TCP port-check fallback (some network devices
+    have ICMP disabled by policy but still respond on their
+    management port — see MULTI-METHOD CHECKING below)
+  - `node-cron` for per-device scheduled checks
+  - `socket.io` for real-time dashboard updates
+  - `jsonwebtoken` + `bcrypt` for auth
+  - `multer` + `csv-parse` for bulk device inventory import
+  - Brevo transactional HTTP API (via axios POST, using
+    `BREVO_API_KEY`) for alert emails — NOT SMTP (matches the
+    abstract's own stated future work of adding email/SMS alerts —
+    you're implementing the email half now, SMS as documented future
+    work, exactly matching your abstract's recommendation)
+  - `express-rate-limit`
+
+Frontend:
+  - React (Vite) + Tailwind CSS
+  - `socket.io-client` for real-time updates
+  - `recharts` for response-time/uptime historical charts
+
+Deployment:
+  - Per your chosen architecture (fully on-premise, or hybrid agent +
+    cloud dashboard)
+
+MULTI-METHOD CHECKING — WHY NOT JUST PING
+-----------------------------------------------
+Some network devices (by policy or configuration) don't respond to
+ICMP even when fully healthy. For each registered device, support:
+  - PRIMARY: ICMP ping (via the `ping` package)
+  - FALLBACK: a TCP connect check to a configured management port
+    (e.g. 80/443 for a web-managed switch, 22 for SSH) if ICMP is
+    disabled for that device — configurable per device, not a global
+    setting, since different devices/vendors have different
+    management interfaces
+A device is considered reachable if EITHER configured method
+succeeds; document which method(s) are enabled per device in its
+registration record so the reasoning is visible, not hidden.
+
+FOLDER STRUCTURE
+------------------
+campuswatch/
+  backend/
+    src/
+      config/            (db.js, env.js)
+      models/             (User.js, Location.js, Device.js,
+                             CheckResult.js, Incident.js,
+                             MaintenanceWindow.js, NotificationLog.js,
+                             AuditLog.js)
+      controllers/
+      routes/
+      services/
+        checkEngine/
+          pingCheck.js         (ICMP via the `ping` package)
+          tcpCheck.js            (TCP connect fallback)
+        schedulerService.js       (per-device check timers)
+        incidentService.js         (status computation, consecutive-
+                                    failure/success thresholds,
+                                    flapping detection, PARENT/CHILD
+                                    correlation — see ALERT
+                                    CORRELATION below)
+        alertService.js
+        auditService.js
+      sockets/            (socketHandlers.js)
+      middleware/         (auth.js, rbac.js, rateLimit.js)
+      server.js
+    package.json
+    .env.example
+  frontend/
+    src/
+      components/
+      pages/
+      hooks/             (useSocket.js)
+      services/api.js
+    package.json
+  README.md
+
+DATABASE COLLECTIONS (MongoDB)
+------------------------------------
+users
+  _id, name, email (unique), passwordHash, role: "admin"|"ict_staff",
+  assignedLocationIds: [ObjectId] (ref: locations — optional, for
+  routing alerts to the ICT staff member responsible for a specific
+  building/department if the team subdivides responsibilities),
+  createdAt
+
+locations       (departments/faculties/administrative blocks across
+                  campus — matches the abstract's explicit context)
+  _id, name (e.g. "Faculty of Engineering," "Bursary,"
+  "ICT Directorate"), buildingBlock, createdAt
+
+devices
+  _id, name, type: "router"|"switch"|"access_point"|"server"|"other",
+  ipAddress (indexed — see IP CONFLICT DETECTION below), macAddress
+  (nullable), locationId (ref: locations),
+  parentDeviceId (ref: devices, nullable — see ALERT CORRELATION
+  below; e.g. an access point's parentDeviceId points to the switch
+  it plugs into, which might itself have a parentDeviceId pointing to
+  a core router),
+  checkMethods: { icmpEnabled: bool, tcpPort: number (nullable) },
+  checkIntervalSeconds, responseTimeThresholdMs (above this =
+  "degraded" even if reachable), consecutiveFailuresForIncident,
+  consecutiveSuccessesForResolve, isActive: bool, lastCheckedAt,
+  currentStatus: "up"|"degraded"|"down"|"flapping"|"maintenance"|
+  "unknown", consecutiveFailureCount, consecutiveSuccessCount,
+  createdAt, updatedAt
+
+checkResults
+  _id, deviceId (ref: devices), checkedAt, methodUsed: "icmp"|"tcp",
+  success: bool, responseTimeMs (nullable), errorMessage (nullable)
+
+incidents
+  _id, deviceId (ref: devices), status: "open"|"acknowledged"|
+  "resolved", severity: "critical"|"major"|"minor",
+  isRootCause: bool (true if this device's outage is the likely
+  ORIGIN of a correlated group of child-device outages — see ALERT
+  CORRELATION below), correlatedChildIncidentIds: [ObjectId] (ref:
+  incidents — populated on the root-cause incident only),
+  parentIncidentId (ref: incidents, nullable — populated on a child
+  incident that's been grouped under a root-cause parent),
+  detectedAt, acknowledgedAt (nullable), acknowledgedByUserId (ref:
+  users, nullable), resolvedAt (nullable), downtimeDurationSeconds
+  (computed on resolution), timeline: [ { timestamp, event, note,
+  byUserId } ]
+
+maintenanceWindows
+  _id, deviceId (ref: devices), startAt, endAt, reason,
+  createdByUserId (ref: users), createdAt
+
+notificationLogs
+  _id, incidentId (ref: incidents), channel: "email", recipientUserId
+  (ref: users), sentAt, status: "sent"|"failed", errorMessage
+  (nullable)
+
+auditLogs
+  _id, actorUserId (ref: users, nullable), action, targetType,
+  targetId, timestamp, details (mixed/JSON)
+
+Indexes to create in MongoDB Atlas (or your local MongoDB instance):
+  - users.email (unique)
+  - devices.ipAddress (unique — see IP CONFLICT DETECTION below)
+  - devices: index on locationId, index on parentDeviceId
+  - checkResults: compound index on (deviceId, checkedAt)
+  - incidents: compound index on (deviceId, status)
+
+CORE FEATURES — COVER EVERY SCENARIO BELOW
+----------------------------------------------
+
+1. DEVICE INVENTORY MANAGEMENT
+   - Register a device individually, or BULK IMPORT via CSV (name,
+     type, IP address, location, check method) — a real campus network
+     easily has dozens to hundreds of devices, and one-by-one entry
+     doesn't scale; validate each row, report which rows failed and
+     why, don't abort the whole batch on one bad row
+   - IP CONFLICT DETECTION: reject registering a new device with an
+     IP address already assigned to another ACTIVE device (unique
+     index plus an application-level check with a clear error) — a
+     duplicate IP is either a data-entry mistake or an actual network
+     misconfiguration worth catching either way
+   - Assign each device to a `locationId` (department/faculty/
+     administrative block) so the dashboard can filter/group by
+     physical campus location, matching the abstract's explicit
+     multi-location context
+   - Deactivating a device pauses checks without deleting its
+     historical check/incident data
+
+2. MULTI-METHOD CHECK ENGINE (get this working standalone first)
+   - `pingCheck.js`: real ICMP ping (per the DEPLOYMENT ARCHITECTURE
+     note — this system runs on-premise, so genuine ICMP works)
+   - `tcpCheck.js`: TCP connect fallback to a configured management
+     port
+   - Every check attempt (success or failure, whichever method was
+     used) recorded as a `checkResults` document
+   - On a failing check, retry once with a short delay before counting
+     it as a definitive failure — reduces false alarms from transient
+     network blips distinct from the consecutive-failure threshold
+     used for incident creation
+
+3. STATUS COMPUTATION & INCIDENT LIFECYCLE (incidentService.js — same
+   proven debounce pattern used in monitoring-style systems, applied
+   here to physical network devices)
+   - `consecutiveFailureCount`/`consecutiveSuccessCount` per device,
+     exactly as described in the schema — an incident opens only after
+     `consecutiveFailuresForIncident` consecutive failures (never on
+     one blip), and auto-resolves only after
+     `consecutiveSuccessesForResolve` consecutive successes
+   - No duplicate open incidents for the same device while one is
+     already open
+   - FLAPPING DETECTION: a device rapidly cycling up/down within a
+     short window gets marked "flapping" with a single incident
+     describing the pattern, rather than a rapid-fire sequence of
+     separate open/resolve incidents
+
+4. ALERT CORRELATION — PARENT/CHILD DEVICE RELATIONSHIPS (a genuinely
+   valuable, NOC-style feature directly relevant to a real campus
+   network's topology)
+   - Devices can be linked via `parentDeviceId` to model real network
+     topology (e.g. an access point's traffic passes through a
+     specific switch, which itself connects through a core router)
+   - When a device with CHILD devices goes down, and those children
+     ALSO go down within a short window afterward, this is very likely
+     ONE root-cause failure (the parent), not several unrelated
+     problems — `incidentService.js` should detect this pattern and
+     group the children's incidents under the parent's incident
+     (`isRootCause: true` on the parent, `parentIncidentId` set on
+     each child) rather than surfacing a dozen separate, seemingly-
+     unrelated alerts to the ICT admin at once
+   - The dashboard should show a grouped root-cause incident with its
+     correlated children collapsed underneath, not a flat flood of
+     alerts — this is exactly the kind of detail that separates a
+     genuinely useful NOC-style tool from a naive per-device alerting
+     script, and is well worth highlighting in your defense
+
+5. MAINTENANCE WINDOWS
+   - Schedule a maintenance window for a device (e.g. a planned router
+     reboot); failed checks during that window don't open an incident,
+     and `currentStatus` shows "maintenance" instead of "down"
+
+6. ALERTING
+   - Email via Brevo on incident open (and on correlated root-cause
+     groupings, send ONE alert for the group, not one per child
+     device), with optional escalation for unacknowledged incidents
+     past a configurable window
+   - Every alert attempt (success or failure) logged in
+     `notificationLogs`, so "why didn't I get notified" is always
+     answerable
+
+7. DASHBOARD (real-time via Socket.io)
+   - Device grid filterable/groupable by location (department/faculty/
+     administrative block), current status color-coded, updated live
+   - Incident list with root-cause groupings visually collapsed,
+     filterable history
+   - Device detail view: response-time and uptime charts
+   - Campus-wide health summary: overall network health percentage,
+     worst-performing devices/locations, mean time to repair (MTTR)
+     per device/location — directly supports the abstract's stated
+     goal of reducing detection/response time, with a real metric to
+     prove it
+
+8. REPORTING
+   - Uptime percentage per device/location over selectable periods
+   - MTTR (average time from incident detected to resolved) per
+     device/location — a concrete, measurable number for your Chapter
+     4 evidence of "reduced time to detect and respond"
+
+EDGE CASES TO EXPLICITLY HANDLE
+------------------------------------
+  - IP CONFLICT: two devices registered with the same IP -> rejected
+    at registration with a clear error (per section 1)
+  - A device behind a failed upstream switch appears "down" when it
+    might actually be perfectly healthy, just unreachable -> this is
+    exactly what ALERT CORRELATION (section 4) addresses; without it,
+    document this as a known limitation if you don't implement
+    correlation
+  - POWER OUTAGES: a very real, common Nigerian institutional context
+    — an entire building losing mains power will take down every
+    device in it simultaneously, looking IDENTICAL to a network fault
+    from a pure ping/TCP perspective. The system genuinely cannot
+    distinguish "device is down because of a power outage" from
+    "device is down because of a network fault" using only
+    reachability checks — state this plainly as an honest limitation
+    in Chapter 5 rather than implying the system diagnoses root cause
+    with certainty; the parent/child correlation helps GROUP related
+    outages but doesn't tell you WHY they happened
+  - The monitoring host itself loses network connectivity to a subnet
+    (a routing/firewall issue on the monitor's OWN side, not the
+    monitored devices) -> every device on that subnet would incorrectly
+    show "down" simultaneously — a mass, subnet-wide outage that
+    doesn't share a single parent device is itself a signal worth
+    surfacing distinctly ("possible monitoring host connectivity issue
+    to this subnet" rather than presenting it as dozens of independent
+    device failures) — a good stretch feature if you have time,
+    otherwise document as a known blind spot
+  - Bulk CSV import with some invalid rows (bad IP format, missing
+    required field, duplicate IP within the same batch) -> import
+    valid rows, report exactly which rows failed and why
+  - A device is deleted while it has open incidents or is referenced
+    as another device's `parentDeviceId` -> block deletion (or require
+    reassigning child devices' parent first) rather than silently
+    orphaning data or breaking the correlation logic
+  - Maintenance window ends while the device is still genuinely down
+    for an unrelated reason -> resume normal incident-detection logic
+    immediately once the window closes, no manual re-activation needed
+  - A device configured for BOTH ICMP and TCP fallback has ICMP
+    succeed but TCP fail (or vice versa) -> per MULTI-METHOD CHECKING,
+    treat the device as reachable if EITHER succeeds; record which
+    method succeeded in the checkResults document for transparency
+
+API/ROUTES (high level)
+--------------------------
+POST   /api/auth/login
+GET    /api/locations
+POST   /api/locations                       (admin)
+GET    /api/devices                             (filterable by
+                                                  location, type,
+                                                  status)
+POST   /api/devices
+POST   /api/devices/bulk-import
+PATCH  /api/devices/:id                            (also reschedules
+                                                     its check timer if
+                                                     interval changed)
+DELETE /api/devices/:id
+GET    /api/devices/:id/checks                        (query: range)
+GET    /api/devices/:id/stats                            (uptime %,
+                                                         MTTR)
+POST   /api/devices/:id/maintenance-windows
+GET    /api/incidents                                       (filterable:
+                                                             open/
+                                                             resolved,
+                                                             by device/
+                                                             location)
+PATCH  /api/incidents/:id/acknowledge
+PATCH  /api/incidents/:id/resolve
+GET    /api/dashboard/summary                                    (query:
+                                                                  location)
+GET    /api/reports/mttr
+
+Socket.io events (server -> client):
+  - `check:result` (deviceId, result)
+  - `device:statusChanged` (deviceId, newStatus)
+  - `incident:opened` (incident)
+  - `incident:resolved` (incident)
+
+ENVIRONMENT VARIABLES (.env.example)
+-----------------------------------------
+MONGODB_URI=
+JWT_SECRET=
+BREVO_API_KEY=
+PORT=
+CORS_ALLOWED_ORIGIN=
+
+BUILD ORDER (build in this exact order, one phase at a time)
+------------------------------------------------------------------
+Phase 1: Express scaffold + MongoDB connection + Location/Device
+         models + pingCheck.js and tcpCheck.js, run manually (not yet
+         scheduled) against a few REAL devices on a real network
+         (your home router, a lab switch, or the actual campus network
+         if accessible) to confirm accurate results before anything
+         else is built
+Phase 2: schedulerService.js — per-device timers running checks on
+         their configured interval, writing to checkResults
+Phase 3: incidentService.js — consecutive-failure/success thresholds,
+         incident open/auto-resolve, duplicate-open prevention,
+         flapping detection
+Phase 4: Maintenance windows
+Phase 5: Alert correlation (parent/child device relationships,
+         grouping child incidents under a root-cause parent)
+Phase 6: alertService.js — Brevo email on incident open (single alert
+         per correlated group), notificationLogs wiring
+Phase 7: Device inventory management — CRUD, bulk CSV import, IP
+         conflict detection
+Phase 8: Reporting (uptime %, MTTR per device/location)
+Phase 9: Socket.io wiring + React frontend (device grid with location
+         filtering, incident list with correlation grouping, device
+         detail charts)
+Phase 10: Dashboard summary view, full edge-case hardening, deployment
+          per your chosen architecture (on-premise or hybrid)
+
+Do not move to the next phase until the current one is fully working
+and testable end-to-end — Phase 1 in particular must be verified
+against REAL devices on a real network before the scheduler and
+incident logic are built on top of it.
+
+========================================================================
+STEP-BY-STEP EXECUTION GUIDE (for you, the developer)
+========================================================================
+
+1. DECIDE YOUR DEPLOYMENT ARCHITECTURE FIRST
+   - Fully on-premise (recommended, simplest, matches the abstract
+     most literally) or hybrid agent + cloud dashboard — per the
+     DEPLOYMENT ARCHITECTURE note. If fully on-premise, you'll need a
+     server/PC with Node.js and MongoDB installed, connected to the
+     network segment(s) containing your monitored devices (or the
+     institution's ICT server room machine, if you can get access for
+     testing/demo purposes)
+
+2. SET UP ACCOUNTS/SERVICES
+   - MongoDB Atlas (hybrid) or local MongoDB install (on-premise)
+   - Brevo account + API key
+   - If hybrid: Render account (backend) + Vercel account (frontend)
+
+3. INITIALIZE THE PROJECT
+   - `npm init -y` in backend, `npm install express mongodb ping
+     node-cron socket.io jsonwebtoken bcrypt multer csv-parse
+     express-rate-limit dotenv cors axios`
+   - `npm create vite@latest frontend -- --template react`, then
+     install Tailwind + socket.io-client + recharts + axios
+
+4. FEED PHASE 1 OF THE MASTER PROMPT TO CODEX/OPENCODE
+   Test pingCheck.js and tcpCheck.js manually against a handful of
+   real devices (start with your home router/access point if the
+   actual campus network isn't accessible yet) — including at least
+   one device you deliberately disconnect, to confirm failure
+   detection works — before moving on.
+
+5. WORK THROUGH PHASES 2–10 SEQUENTIALLY
+   If you can get even limited access to a small slice of the actual
+   campus network (a few devices in one building) for genuine testing,
+   that's far more valuable for your defense than only testing against
+   home-lab equipment — real institutional data is exactly what your
+   case study claims to address.
+
+6. WRITE YOUR FIVE CHAPTERS ALONGSIDE THE BUILD
+   - Chapter 1: Introduction — the ICT Directorate's manual, physically
+     -distributed fault-detection process across departments/
+     faculties/administrative blocks, its limitations for a small ICT
+     team, objectives, scope, significance
+   - Chapter 2: Literature Review — network monitoring approaches
+     (ICMP-based reachability monitoring vs SNMP-based deeper metrics
+     — explicitly note SNMP/bandwidth monitoring as your abstract's
+     own stated future work, not current scope), incident/alert
+     correlation in network operations centers, prior campus network
+     monitoring tools (Nagios, Zabbix, PRTG) as points of comparison
+   - Chapter 3: Methodology & System Design — SDLC model used, your
+     deployment architecture decision and why, use case diagram
+     (Admin, ICT Staff actors), document-relationship diagram from
+     the schema above, sequence diagram for the check-to-alert flow
+     including the parent/child correlation logic, your consecutive-
+     failure/success threshold rationale, architecture diagram
+     (on-premise or hybrid, whichever you chose)
+   - Chapter 4: Implementation & Testing — screenshots of the live
+     dashboard grouped by campus location, a demonstrated real device
+     outage (disconnect a real device, show the incident open and
+     alert fire, then resolve when reconnected), a demonstrated
+     parent/child correlation (take down a switch with dependent
+     devices, show them grouped under one root-cause incident rather
+     than flooding separate alerts), your MTTR/uptime reports with
+     real accumulated data
+   - Chapter 5: Summary, Conclusion, Recommendations — restate your
+     abstract's own stated future work (SMS alerts, bandwidth/SNMP
+     monitoring) as genuine next steps, and be candid about the
+     power-outage-vs-network-fault ambiguity and the monitoring-host-
+     connectivity blind spot as honest, real-world-grounded
+     limitations
+
+7. TESTING CHECKLIST — RUN THESE SCENARIOS AND SCREENSHOT THE RESULTS
+   - Register a real, currently-reachable device -> confirm checks
+     succeed and status shows "up"
+   - Disconnect/power off a real test device -> confirm checks fail,
+     an incident opens after the configured consecutive-failure
+     threshold (not on the first failure), and an alert email sends
+   - Reconnect it -> confirm the incident auto-resolves after the
+     configured consecutive-success threshold, with downtime duration
+     computed correctly
+   - Register a device with ICMP disabled but a working TCP management
+     port -> confirm the TCP fallback correctly reports it as reachable
+   - Register two devices with the same IP address -> confirm
+     registration is rejected with a clear conflict error
+   - Set up a parent-child device relationship, then take down the
+     parent along with its children -> confirm the children's
+     incidents are grouped under the parent's root-cause incident,
+     and only ONE alert email is sent for the group
+   - Schedule a maintenance window for a device, then make it
+     unreachable during that window -> confirm no incident opens and
+     status shows "maintenance"
+   - Bulk-import a device CSV with one deliberately broken row ->
+     confirm valid rows import and the broken row is reported
+     individually
+   - View the MTTR/uptime report for a location with some real
+     incident history -> confirm the numbers match what you'd compute
+     by hand
+
+========================================================================
+NOTES
+========================================================================
+- The parent/child alert correlation feature is your strongest,
+  most distinctive piece of design — most student network-monitoring
+  projects just ping devices and alert on every failure independently;
+  grouping related outages under a root cause is genuinely
+  NOC-appropriate thinking and worth emphasizing heavily in your
+  defense.
+- Being honest that real ICMP ping works here specifically BECAUSE
+  the system runs on-premise (unlike a shared cloud container) is a
+  small but real architectural insight worth stating explicitly if
+  asked why you didn't need a TCP-connect workaround like a
+  cloud-hosted equivalent might.
+- The power-outage-vs-network-fault ambiguity is a genuinely
+  authentic, locally-relevant limitation for a Nigerian institutional
+  context — stating it plainly (rather than implying the system knows
+  the difference) is exactly the kind of candor that reads as
+  real-world understanding, not weakness.
+- Your abstract's own stated future work (SMS alerts, SNMP/bandwidth
+  monitoring) gives you a ready-made, well-aligned Chapter 5
+  recommendations section — lean into it directly rather than
+  inventing unrelated future work.
+========================================================================

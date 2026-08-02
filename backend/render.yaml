@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: campuswatch-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: node src/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: ESCALATION_WINDOW_MINUTES
+        value: 30
+      - key: AGENT_TOKEN
+        sync: false
