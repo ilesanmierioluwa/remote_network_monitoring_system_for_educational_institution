@@ -1,0 +1,344 @@
+# USER GUIDE
+
+CampusWatch — Remote Network Monitoring System
+Delta State Polytechnic, Otefe-Oghara
+
+This guide explains what the project is, how to set it up locally, how to
+deploy it, and how to use the dashboard day-to-day.
+
+---
+
+## 1. What is this project?
+
+CampusWatch is a system that monitors the institution's network devices
+(routers, switches, access points, servers). It continuously checks whether
+each device is online, how fast it responds, and how long it has been down when
+it fails. When a device goes down it:
+
+- opens an **incident** with a severity level,
+- correlates related devices to identify the **root cause**,
+- emails the **ICT staff** (via Brevo),
+- keeps a running **uptime %** and **MTTR** report per device and location.
+
+Access is **role-based**: an `admin` can add/delete locations and delete
+devices; an `ict_staff` member can use the system and manage devices but not
+perform destructive actions.
+
+### Architecture (why it's split into 3 parts)
+
+The devices being monitored sit on the campus's **private network**
+(e.g. `192.168.42.x`). Private IP addresses are only reachable from a machine
+**on that same network** — not from the public internet. So the system uses a
+**hybrid** design:
+
+```
+Campus LAN (private)                    Internet (public)
+ ┌──────────────────────────┐          ┌──────────────────────────┐
+ │  AGENT  (agent/)          │          │  BACKEND (Render) + DB   │
+ │  runs on a machine ON the │          │  - REST API, incidents,  │
+ │  campus network           │          │    reports, alerts       │
+ │  - does the real ICMP/TCP │──HTTPS──►│  - MongoDB Atlas storage │
+ │    checks against          │          │  - live socket feed      │
+ │    192.168.x.x devices    │          └──────────┬───────────────┘
+ └────────────────────────────┘                     │
+                                                   │
+                                    FRONTEND (Vercel)  └─ the dashboard
+```
+
+- **The backend + dashboard live on the cloud** (Render + Vercel) so admins can
+  view the system from anywhere.
+- **The agent** runs on a machine physically on the campus network and does the
+  actual monitoring, because the cloud cannot reach campus private IPs.
+
+If you run the whole system on a single campus machine (no cloud), the agent
+and backend are on the same host and simply talk over `localhost`.
+
+---
+
+## 2. Project layout
+
+```
+campus-network-monitoring-system/
+├── backend/                  Express API, scheduler, incident/alert engine
+│   ├── scripts/              seed demo data, create admin, phase tests
+│   ├── src/                  config, controllers, routes, services, models
+│   └── render.yaml           Render.com blueprint (deployment)
+├── frontend/                 React + Vite dashboard
+│   └── vercel.json           Vercel config (SPA rewrites)
+├── agent/                    on-premises monitoring agent
+│   └── .env                  (your secret config — not committed)
+└── campus-network-monitoring-master-prompt.txt   the original full spec
+```
+
+---
+
+## 3. What you'll need before starting
+
+- **Node.js** v18+ and npm on the machine(s) running the code.
+- An executable **ping** command on the host (standard on Linux/macOS;
+  Windows ships it too).
+- A **MongoDB** database. For cloud use, MongoDB Atlas (free-ok). For a pure
+  on-premise install you can use a local `mongod`.
+- A **Brevo** account + verified sender email and API key (for email alerts).
+  Optional — without it, features simply skip emailing.
+- **Only if** you want to deploy to the cloud: a GitHub repo, a Render
+  account, and a Vercel account.
+
+---
+
+## 4. Running locally (quick start)
+
+### 4.1 Create the `.env` files
+
+Each part reads environment variables from a `.env` file in its folder. The
+templates are committed; copy each to `.env` and fill in real values.
+
+**Backend** — `backend/.env`:
+
+```
+MONGODB_URI=mongodb+srv://USER:PASS@YOURCLUSTER.mongodb.net/campuswatch
+JWT_SECRET=pick-a-long-random-string
+BREVO_API_KEY=your_brevo_api_key        # optional (alerts)
+BREVO_SENDER_EMAIL=your_sender@example.com
+ESCALATION_WINDOW_MINUTES=30            # optional
+PORT=4000                                # local default
+AGENT_TOKEN=shared-secret-with-the-agent # required only if using the agent
+```
+
+Copy from the template:
+
+```bash
+cd backend
+cp .env.example .env
+# now edit .env and fill in real values
+```
+
+**Agent** — `agent/.env`:
+
+```
+AGENT_API_BASE=http://localhost:4000
+AGENT_TOKEN=shared-secret-with-the-backend
+AGENT_POLL_INTERVAL_MS=10000
+```
+
+```bash
+cd agent
+cp .env.example .env
+```
+
+### 4.2 Install and start each part
+
+Open three terminals.
+
+**Terminal 1 — backend:**
+
+```bash
+cd backend
+npm install
+node src/server.js
+# or: npm run dev   (auto-restarts on code changes)
+```
+
+Watch for `CampusWatch backend listening`. The default admin account is
+created when you run the demo seeder (next step).
+
+**Terminal 2 — frontend (dashboard):**
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. The Vite proxy sends `/api` and `/socket.io` to the
+backend automatically, so no URL config is needed locally.
+
+**Terminal 3 — agent (only if you want live campus checks):**
+
+```bash
+cd agent
+npm install
+npm start
+```
+
+While developing on a machine that is on the campus network, the agent makes
+the campus devices' status visible. If you skip the agent, only
+publicly-reachable devices (like `1.1.1.1`) will show up.
+
+### 4.3 Create your first admin user
+
+Run the demo seeder to add a default admin plus sample locations/devices:
+
+```bash
+cd backend
+node scripts/seedDemo.js
+```
+
+This creates details print in the terminal: an admin user
+`admin@campuswatch.local` / `admin123` (unless overridden by
+`SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`), example locations, and sample
+devices (including `1.1.1.1`, `8.8.8.8`, and one always-off demo device used to
+demonstrate incidents).
+
+Or create authenticated users one at a time with an interactive prompt:
+
+```bash
+npm run seed:admin     # asks for name, email, password, role
+```
+
+---
+
+## 5. Using the dashboard
+
+Log in at the dashboard URL with your credentials.
+
+### 5.1 Dashboard view (/dashboard)
+- **Overall Health** — % of healthy devices.
+- **Up / Degraded / Down / Maintenance** counts.
+- **Open Incidents** + **MTTR** summary.
+- Devices grouped by **campus location**. Click a card for detail.
+
+### 5.2 Devices (inventory)
+- **Register Device** — add one device: name, type (Router/Switch/Access Point/
+  Server/Other), IP address, optional MAC, location, parent device, check
+  interval, and whether ICMP is enabled / a TCP fallback port.
+- **Import CSV** — bulk import devices. A CSV with columns `name,ipAddress`
+  and optional `type,location,macAddress,icmpEnabled,tcpPort,...`. Rows that
+  fail (bad IP, duplicate IP, unknown location) are reported per-row.
+- **Filters** — by location, type, and live status.
+- Click a device to open its **detail** modal: 30-day uptime, average response,
+  MTTR, incident count, response-time chart, and maintenance-window scheduler.
+  *(Admins also see a Delete button.)*
+
+### 5.3 Incidents
+- Tabs: **Open** (open + acknowledged), **Resolved**, **All**.
+- Each incident shows device, severity, status, detection time and downtime.
+- **Acknowledge** marks you're on it; **Resolve** closes it.
+- Devices flagged as a **root cause** in a correlated outage show a 🎯 marker
+  and expandable child incidents.
+
+### 5.4 Reports
+- Pick a period (**24h / 7d / 30d**).
+- **Uptime by Device** and **by Location** (%), and **MTTR by device/location**
+  (average outage length per resolved incident).
+
+### Notifications
+- Brevo emails are sent on incident open (root-cause groups get one email
+  instead of many), on resolve, and as escalations for acknowledged incidents
+  that exceed `ESCALATION_WINDOW_MINUTES`.
+
+---
+
+## 6. Deploying to the cloud (Render + Vercel)
+
+> The backend carries the **API + incidents**, MongoDB Atlas storage. The
+> frontend is a **static build** served by Vercel. This dashboard runs
+> anywhere.
+
+### 6.1 Push code to GitHub
+Make the repository on GitHub, then connect the local repo:
+
+```bash
+git remote set-url origin git@<you>:USERNAME/repo.git
+git add -A && git commit -m "init" && git push -u origin
+```
+The node_modules and `.env` files are already ignored.
+
+### 6.2 Deploy the backend to Render
+
+1. Render → **New** → **Web Service** → connect your repo.
+2. **Root Directory:** `backend`
+3. **Build Command:** `npm install`
+4. **Start Command:** `node src/server.js` (Render sets `PORT` itself)
+5. Add the environment variables (Render Settings → Env):
+   `MONGODB_URI`, `JWT_SECRET`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and
+   `AGENT_TOKEN` if you use the agent.
+6. Health check path: `/api/health`.
+7. Deploy. Make a note of the URL, e.g. `https://campuswatch-api.onrender.com`.
+
+### 6.3 Deploy the frontend to Vercel
+
+1. In Vercel, **Add New Project** → import the same repo → **Root Directory**
+   `frontend`.
+2. Set an environment variable **before** build:
+   - `VITE_API_BASE` = `https://campuswatch-api.onrender.com`
+3. Framework = Vite. Build = `npm install && npm run build`. Output `dist`.
+4. Deploy. `vercel.json` already rewrites all routes to `index.html` for the
+   hash-routing the app uses.
+
+### 6.4 Point the agent at the cloud
+
+On a machine **on the campus network**, set `agent/.env`:
+
+```
+AGENT_API_BASE=https://campuswatch-api.onrender.com
+AGENT_TOKEN=<the-same-as-backend>
+```
+then `npm start`. Now campus devices are monitored and the cloud dashboard
+shows them live from anywhere.
+
+### 6.5 First cloud login
+After deploying the backend, create an admin:
+
+```bash
+# on your machine with the backend .env that points at the SAME database
+cd backend && node scripts/createAdmin.js
+```
+or run `node backend/scripts/seedDemo.js`.
+
+---
+
+## 7. Troubleshooting
+
+| Symptom | Likely cause / fix |
+|---------|---------------------|
+| `connect ETIMEDOUT ...27017` during startup | MongoDB flakiness or wrong `MONGODB_URI`. The backend retries a few times; check Atlas allows your IP (`Network Access`). |
+| Every device shows **Down** from the cloud | Campus devices need the **agent** on the campus LAN; the cloud can’t reach `192.168.x.x`. Public hosts like `1.1.1.1` should still be Up. |
+| Alerts not sent | `BREVO_API_KEY` unset, or Brevo IP restriction. Authorise the sender IP or the key at `app.brevo.com/security/authorised_ips`. Check `notificationLogs` in Mongo. |
+| Broken/blank on Vercel | Missing `VITE_API_BASE` at build time. Rebuild after setting it. |
+| Can’t log in | Wrong password, or no user exists yet — run `seed:admin` or `seedDemo`. |
+| Badge shows "Live feed disconnected" | Backend not running, or `VITE_API_BASE`/socket URL wrong. |
+
+### Useful API health checks
+```bash
+curl https://your-backend.onrender.com/api/health
+```
+
+---
+
+## 8. Tests
+
+There are a set of phase-based test scripts under `backend/scripts/`:
+
+```bash
+cd backend
+node scripts/manualCheck.js       # real ICMP + TCP against sample targets
+node scripts/phase2SchedulerTest.js
+node scripts/phase3IncidentTest.js
+node scripts/phase4MaintenanceTest.js
+node scripts/phase5CorrelationTest.js
+node scripts/phase6AlertTest.js    # needs Brevo to actually send
+node scripts/phase7ApiTest.js
+node scripts/phase8ReportTest.js
+```
+
+Note: the ICMP tests need to run on a host with a `ping` command and,
+for campus IPs, on a machine within the campus network.
+
+---
+
+## 9. Glossary
+
+- **MTTR** — Mean Time To Repair: average downtime per resolved incident.
+- **Uptime %** — fraction of successful check samples over a period.
+- **Incident** — a device flagged as down after enough consecutive failures.
+- **Severity** — critical (router/server), major (switch/access point), minor.
+- **Agent** — the on-campus component that does the real pinging.
+- **Root cause** — the device whose failure explains correlated child failures
+  detected within the correlation window.
+
+---
+
+*Documentation current as of the initial release. Script names are exact.
+Where you see "Institution-specific values" (secret keys, database URIs,
+domain names) replace them with your own.*
